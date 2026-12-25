@@ -8,10 +8,19 @@
       :model="form"
       @submit="handleSubmit"
     >
-      <a-form-item field="userAccount" label="账号">
+      <a-form-item
+        field="userAccount"
+        label="账号"
+        :rules="[{ required: true, message: '请输入账号/邮箱' }]"
+      >
         <a-input v-model="form.userAccount" placeholder="请输入账号/邮箱" />
       </a-form-item>
-      <a-form-item field="userPassword" tooltip="密码不少于 8 位" label="密码">
+      <a-form-item
+        field="userPassword"
+        tooltip="密码不少于 8 位"
+        label="密码"
+        :rules="[{ required: true, message: '请输入密码' }]"
+      >
         <a-input-password
           v-model="form.userPassword"
           placeholder="请输入密码"
@@ -56,6 +65,15 @@ const store = useStore();
  * @param data
  */
 const handleSubmit = async () => {
+  // 账号、密码必填
+  if (!form.userAccount.trim()) {
+    message.warning("请输入账号/邮箱");
+    return;
+  }
+  if (!form.userPassword) {
+    message.warning("请输入密码");
+    return;
+  }
   const res = await UserControllerService.userLoginUsingPost(form);
   // 登录成功，跳转到主页
   if (res.code === 0) {

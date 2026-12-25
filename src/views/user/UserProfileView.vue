@@ -143,7 +143,7 @@
           <template #language="{ record }">
             <span>
               {{ record.language?.text ?? "" }} /
-              {{ formatCodeSize(record.code) }}
+              {{ formatCodeSize(record.codeSize) }}
             </span>
           </template>
           <template #judgeInfo="{ record }">
@@ -176,6 +176,7 @@
               class="contest-item"
               @click="toContestDetail(item)"
             >
+              <!-- 上部分：竞赛名称 + 竞赛状态 -->
               <div class="contest-item-header">
                 <span class="contest-item-title">
                   {{ item.competitionTitle }}
@@ -187,10 +188,22 @@
                   {{ contestStatusTextMap[item.status ?? ""] ?? item.status }}
                 </a-tag>
               </div>
-              <div class="contest-item-time">
-                {{ moment(item.startTime).format("YYYY/MM/DD HH:mm") }}
-                -
-                {{ moment(item.endTime).format("YYYY/MM/DD HH:mm") }}
+              <!-- 下部分：竞赛类型 + 竞赛时间 + 排名/参加人数 -->
+              <div class="contest-item-meta">
+                <a-tag
+                  v-if="item.ruleType"
+                  :color="item.ruleType === 'OI' ? 'purple' : 'arcoblue'"
+                  size="small"
+                >
+                  {{ item.ruleType }}
+                </a-tag>
+                <span>
+                  {{ moment(item.startTime).format("YYYY-MM-DD HH:mm") }}
+                </span>
+                <span class="contest-item-rank"
+                  >排名 <b>{{ item.rank != null ? item.rank : "-" }} </b>/
+                  {{ item.joinCount ?? 0 }}</span
+                >
               </div>
             </div>
           </div>
@@ -212,7 +225,10 @@ import {
   UserControllerService,
   UserVO,
 } from "../../../generated";
-import type { CompetitionVO, DailySubmitStatsVO } from "../../../generated";
+import type {
+  CompetitionParticipatedVO,
+  DailySubmitStatsVO,
+} from "../../../generated";
 import {
   getJudgeStatusColor,
   getJudgeStatusText,
@@ -230,11 +246,14 @@ const loginUser = computed(() => store.state.user?.loginUser);
 const profileUser = ref<UserVO>();
 
 /**
- * 格式化代码大小：不足 1KB 时显示 B，否则显示 KB
+ * 格式化代码大小：读取后端返回的 codeSize（字节数），未下发时显示 "-"
  */
-const formatCodeSize = (code: string | undefined) => {
-  const bytes = code?.length ?? 0;
-  if (bytes > 0 && bytes < 1024) {
+const formatCodeSize = (codeSize?: number) => {
+  const bytes = codeSize ?? 0;
+  if (bytes <= 0) {
+    return "-";
+  }
+  if (bytes < 1024) {
     return `${bytes} B`;
   }
   return `${(bytes / 1024).toFixed(2)} KB`;
@@ -550,29 +569,35 @@ const contestStatusTextMap: Record<string, string> = {
 };
 
 /**
- * 竞赛状态标签颜色：待开始橙、进行中绿、已结束灰
+ * 竞赛状态标签颜色：待开始黄、进行中绿、已结束红
  */
 const contestStatusColorMap: Record<string, string> = {
-  NOT_START: "orange",
+  NOT_START: "yellow",
   RUNNING: "green",
-  END: "gray",
+  END: "red",
 };
 
 /**
- * 近期竞赛：当前用户最近参加的 6 个竞赛（按参加时间倒序）
+ * 近期竞赛：当前用户最近参加的 10 个竞赛（按参加时间倒序，附带正式榜单排名）
  */
-const recentContests = ref<CompetitionVO[]>([]);
+const recentContests = ref<CompetitionParticipatedVO[]>([]);
 
 /**
- * 加载近期竞赛：请求 /api/competition/my/list（分页接口）
+ * 加载近期竞赛：请求 /api/competition/participated/{userId}?limit=10&withRank=true
+ * 雪花 id 以字符串传递，避免精度丢失
  */
 const loadRecentContests = async () => {
-  if (!isSelf.value) {
+  if (!isSelf.value || !targetUserId.value) {
     return;
   }
-  const res = await ContestControllerService.listMyCompetitionsUsingGet(1, 6);
+  const res =
+    await ContestControllerService.listParticipatedCompetitionsUsingGet(
+      targetUserId.value,
+      10,
+      true
+    );
   if (res.code === 0) {
-    recentContests.value = res.data?.records ?? [];
+    recentContests.value = res.data ?? [];
   } else {
     message.error("加载近期竞赛失败，" + res.message);
   }
@@ -581,7 +606,7 @@ const loadRecentContests = async () => {
 /**
  * 点击近期竞赛条目：跳转竞赛详情页
  */
-const toContestDetail = (item: CompetitionVO) => {
+const toContestDetail = (item: CompetitionParticipatedVO) => {
   router.push({
     path: `/view/contest/${item.id}`,
   });
@@ -804,11 +829,26 @@ onUnmounted(() => {
   background-color: var(--color-fill-2);
 }
 
-/* 竞赛条目头部：标题 + 状态标签 */
+/* 竞赛条目头部（上部分）：标题 + 状态标签 */
 .contest-item-header {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 竞赛条目信息行（下部分）：类型 + 时间 + 排名/参加人数 */
+.contest-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #86909c;
+}
+
+/* 排名/参加人数：靠右对齐 */
+.contest-item-rank {
+  margin-left: auto;
 }
 
 .contest-item-title {
@@ -820,12 +860,5 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 500;
   color: #1d2129;
-}
-
-/* 竞赛起止时间 */
-.contest-item-time {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #86909c;
 }
 </style>

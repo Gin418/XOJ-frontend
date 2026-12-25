@@ -12,6 +12,7 @@ import type { UserVO } from './UserVO';
 export type QuestionSubmitVO = {
     caseResults?: Array<JudgeCaseResult>;
     code?: string;
+    codeSize?: number;
     createTime?: string;
     customId?: string;
     id?: number;

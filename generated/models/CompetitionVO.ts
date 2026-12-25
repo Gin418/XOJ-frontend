@@ -8,6 +8,7 @@ export type CompetitionVO = {
   description?: string;
   endTime?: string;
   id?: string;
+  ruleType?: string;
   startTime?: string;
   status?: string;
 };

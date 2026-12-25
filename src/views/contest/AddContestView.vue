@@ -4,11 +4,15 @@
       <!-- 纯白卡片：标题与表单一起包裹 -->
       <a-card>
         <h2 style="margin-bottom: 16px">
-          {{ updatePage ? "更新竞赛" : "创建竞赛" }}
+          {{ pageTitle }}
         </h2>
         <!-- label 右对齐：标签文字紧贴输入框，不靠卡片左墙 -->
         <a-form :model="form" label-align="right">
-          <a-form-item field="title" label="竞赛标题">
+          <a-form-item
+            field="title"
+            label="竞赛标题"
+            :rules="[{ required: true, message: '请输入竞赛标题' }]"
+          >
             <a-input
               v-model="form.title"
               placeholder="请输入竞赛标题"
@@ -23,7 +27,11 @@
               style="width: 560px"
             />
           </a-form-item>
-          <a-form-item field="startTime" label="开始时间">
+          <a-form-item
+            field="startTime"
+            label="开始时间"
+            :rules="[{ required: true, message: '请选择开始时间' }]"
+          >
             <a-date-picker
               v-model="form.startTime"
               show-time
@@ -32,7 +40,11 @@
               placeholder="请选择开始时间"
             />
           </a-form-item>
-          <a-form-item field="endTime" label="结束时间">
+          <a-form-item
+            field="endTime"
+            label="结束时间"
+            :rules="[{ required: true, message: '请选择结束时间' }]"
+          >
             <a-date-picker
               v-model="form.endTime"
               show-time
@@ -155,7 +167,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import message from "@arco-design/web-vue/es/message";
 import {
   ContestAddRequest,
@@ -163,12 +175,27 @@ import {
   QuestionControllerService,
   QuestionVO,
 } from "../../../generated";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import moment from "moment";
 
 const route = useRoute();
+const router = useRouter();
 // 如果页面地址包含 update，视为更新页面
 const updatePage = route.path.includes("update");
+
+/**
+ * 组织上下文：query 带 organizationId 时视为创建组织竞赛，
+ * 提交时透传该字段（后端校验创建者为该组织 owner/admin）
+ */
+const organizationId = Number(route.query.organizationId) || undefined;
+const isOrgContest = Boolean(organizationId);
+
+/**
+ * 页面标题：更新竞赛 / 创建组织竞赛 / 创建竞赛
+ */
+const pageTitle = computed(() =>
+  updatePage ? "更新竞赛" : isOrgContest ? "创建组织竞赛" : "创建竞赛"
+);
 
 /**
  * 已选题目条目
@@ -209,8 +236,8 @@ const loadData = async () => {
     form.value.startTime = normalizeTime(data?.startTime ?? "");
     form.value.endTime = normalizeTime(data?.endTime ?? "");
     form.value.freezeTime = normalizeTime(data?.freezeTime ?? "");
-    // 规则类型回显（字段未在 generated 模型中定义，通过 as any 读取）
-    form.value.ruleType = (data as any)?.ruleType ?? "ACM";
+    // 规则类型回显（未选时回退默认 ACM）
+    form.value.ruleType = data?.ruleType ?? "ACM";
     // 回显竞赛题目：一次性获取竞赛关联的题目列表
     const questionsRes =
       await ContestControllerService.getSimpleQuestionsUsingGet(String(id));
@@ -369,14 +396,21 @@ const doSubmit = async () => {
     message.warning("请输入竞赛标题");
     return;
   }
+  // 开始时间、结束时间必填
+  if (!form.value.startTime) {
+    message.warning("请选择开始时间");
+    return;
+  }
+  if (!form.value.endTime) {
+    message.warning("请选择结束时间");
+    return;
+  }
   // 结束时间必须晚于开始时间
-  if (form.value.startTime && form.value.endTime) {
-    const start = new Date(form.value.startTime).getTime();
-    const end = new Date(form.value.endTime).getTime();
-    if (end <= start) {
-      message.warning("结束时间必须晚于开始时间");
-      return;
-    }
+  const start = new Date(form.value.startTime).getTime();
+  const end = new Date(form.value.endTime).getTime();
+  if (end <= start) {
+    message.warning("结束时间必须晚于开始时间");
+    return;
   }
   try {
     const payload: ContestAddRequest = {
@@ -385,8 +419,8 @@ const doSubmit = async () => {
       startTime: normalizeTime(form.value.startTime),
       endTime: normalizeTime(form.value.endTime),
       freezeTime: normalizeTime(form.value.freezeTime),
-      // 规则类型（字段未在 generated 模型中定义，通过 as any 提交）
-      ...({ ruleType: form.value.ruleType } as any),
+      ruleType: form.value.ruleType,
+      organizationId,
     };
     // 更新模式带上竞赛 id（字符串传输避免雪花 Id 精度丢失）
     if (updatePage) {
@@ -401,6 +435,14 @@ const doSubmit = async () => {
       : await ContestControllerService.addCompetitionUsingPost(payload);
     if (res.code === 0) {
       message.success(updatePage ? "更新成功" : "创建成功");
+      if (isOrgContest) {
+        // 组织竞赛创建成功：跳回组织详情「竞赛」页签查看列表
+        router.push({
+          name: "组织详情",
+          params: { organizationId: String(organizationId), tab: "contest" },
+        });
+        return;
+      }
       // 提交成功后清空表单（创建与更新均清空）
       form.value.title = "";
       form.value.description = "";

@@ -54,7 +54,7 @@
                   </span>
                   <span class="org-meta-item">
                     <icon-clock-circle />
-                    {{ moment(item.createTime).format("YYYY/MM/DD HH:mm") }}
+                    {{ moment(item.createTime).format("YYYY-MM-DD") }}
                   </span>
                 </div>
               </div>

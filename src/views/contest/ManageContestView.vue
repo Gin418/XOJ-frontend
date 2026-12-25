@@ -44,7 +44,10 @@
                 <span class="contest-title-text">
                   {{ competition.competitionTitle }}
                 </span>
-                <a-tag color="arcoblue" style="margin-left: 8px">
+                <a-tag
+                  :color="statusColorMap[competition.status] ?? 'gray'"
+                  style="margin-left: 8px"
+                >
                   {{ statusTextMap[competition.status] ?? competition.status }}
                 </a-tag>
               </div>
@@ -63,10 +66,10 @@
               </div>
               <div class="contest-time">
                 竞赛时间：{{
-                  moment(competition.startTime).format("YYYY/MM/DD HH:mm")
+                  moment(competition.startTime).format("YYYY-MM-DD HH:mm")
                 }}
-                -
-                {{ moment(competition.endTime).format("YYYY/MM/DD HH:mm") }}
+                ~
+                {{ moment(competition.endTime).format("YYYY-MM-DD HH:mm") }}
                 （时长：{{ getDurationText(competition) }}）
               </div>
             </div>
@@ -114,8 +117,14 @@
                 <span class="my-competition-title">
                   {{ item.competitionTitle }}
                 </span>
-                <a-tag color="arcoblue" size="small" style="margin-left: 8px">
-                  {{ statusTextMap[item.status] ?? item.status }}
+                <!-- 正式榜单排名：已上榜时以 #排名 展示（绿色），未上榜不显示 -->
+                <a-tag
+                  v-if="item.rank != null"
+                  color="green"
+                  size="small"
+                  style="margin-left: 8px"
+                >
+                  #{{ item.rank }}
                 </a-tag>
               </div>
             </div>
@@ -131,7 +140,7 @@
 import { computed, onMounted, ref, watchEffect } from "vue";
 import type {
   Competition,
-  CompetitionVO,
+  CompetitionParticipatedVO,
   CompetitionWeekStatsVO,
 } from "../../../generated";
 import { ContestControllerService } from "../../../generated";
@@ -166,17 +175,26 @@ const loadWeekStats = async () => {
 };
 
 /**
- * 我参加的竞赛列表（按参加时间倒序，需登录；未登录或失败时保持为空）
+ * 我参加的竞赛列表（最多 5 条，按参加时间倒序，附带正式榜单排名；未登录或失败时保持为空）
  */
-const myCompetitions = ref<CompetitionVO[]>([]);
+const myCompetitions = ref<CompetitionParticipatedVO[]>([]);
 
 /**
- * 加载我参加的竞赛
+ * 加载我参加的竞赛：接口 /competition/participated/{userId}?limit=5&withRank=true
  */
 const loadMyCompetitions = async () => {
-  const res = await ContestControllerService.listMyCompetitionsUsingGet(1, 20);
+  const userId = Number(store.state.user?.loginUser?.id);
+  if (!userId) {
+    return;
+  }
+  const res =
+    await ContestControllerService.listParticipatedCompetitionsUsingGet(
+      userId,
+      5,
+      true
+    );
   if (res.code === 0) {
-    myCompetitions.value = res.data?.records ?? [];
+    myCompetitions.value = res.data ?? [];
   }
 };
 
@@ -204,6 +222,15 @@ const statusTextMap: Record<string, string> = {
   NOT_START: "待开始",
   RUNNING: "进行中",
   END: "已结束",
+};
+
+/**
+ * 竞赛状态标签颜色：待开始黄、进行中绿、已结束红
+ */
+const statusColorMap: Record<string, string> = {
+  NOT_START: "yellow",
+  RUNNING: "green",
+  END: "red",
 };
 
 /**
@@ -251,9 +278,9 @@ const onPageChange = (page: number) => {
 };
 
 const doDelete = async (competition: Competition) => {
-  const res = await ContestControllerService.deleteCompetitionUsingPost({
-    id: competition.id,
-  });
+  const res = await ContestControllerService.deleteCompetitionUsingGet(
+    competition.id
+  );
   if (res.code === 0) {
     message.success("删除成功");
     loadData();
@@ -265,17 +292,18 @@ const doDelete = async (competition: Competition) => {
 const router = useRouter();
 
 /**
- * 点击竞赛（列表卡片或“我参加的”条目）：跳转到竞赛详情页
+ * 点击竞赛（列表卡片或“我参加的”条目）：新开标签页跳转到竞赛详情页
  * 兼容 Competition（id 为 number）与 CompetitionVO（id 为字符串）
  */
 const toContestDetail = (competition: { id?: string | number }) => {
-  router.push({
+  const url = router.resolve({
     path: `/view/contest/${competition.id}`,
-  });
+  }).href;
+  window.open(url, "_blank");
 };
 
 /**
- * 计算竞赛时长文本：X天X小时X分钟
+ * 计算竞赛时长文本：最大单位为小时（如 48小时、1小时30分钟）
  */
 const getDurationText = (competition: Competition) => {
   if (!competition.startTime || !competition.endTime) {
@@ -286,13 +314,9 @@ const getDurationText = (competition: Competition) => {
     return "0分钟";
   }
   const minutes = Math.floor(diff / (1000 * 60));
-  const days = Math.floor(minutes / (24 * 60));
-  const hours = Math.floor((minutes % (24 * 60)) / 60);
+  const hours = Math.floor(minutes / 60);
   const remainMinutes = minutes % 60;
   const parts: string[] = [];
-  if (days) {
-    parts.push(`${days}天`);
-  }
   if (hours) {
     parts.push(`${hours}小时`);
   }

@@ -396,7 +396,7 @@ const doUploadJudgeCaseFile = async (option: any) => {
     option.onError(new Error("未获取到文件"));
     return;
   }
-  const res = await FileControllerService.uploadFileUsingPost(file);
+  const res = await FileControllerService.uploadQuestionFileUsingPost(file);
   if (res.code === 0 && res.data) {
     form.value.inOutPath = res.data;
     uploadFileName.value = file.name;

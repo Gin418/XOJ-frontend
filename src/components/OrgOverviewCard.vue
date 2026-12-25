@@ -6,9 +6,9 @@
         {{ memberCount }} 名成员
       </a-descriptions-item>
       <a-descriptions-item label="创建时间">
-        {{ createTime ? moment(createTime).format("YYYY/MM/DD HH:mm") : "-" }}
+        {{ createTime ? moment(createTime).format("YYYY-MM-DD HH:mm") : "-" }}
       </a-descriptions-item>
-      <a-descriptions-item label="组织所有人">
+      <a-descriptions-item label="组织所有者">
         <span v-if="owner" class="org-owner">
           <a-avatar
             :size="20"

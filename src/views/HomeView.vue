@@ -37,9 +37,9 @@
                   </a-tag>
                 </div>
                 <div class="contest-item-time">
-                  {{ moment(item.startTime).format("YYYY/MM/DD HH:mm") }}
-                  -
-                  {{ moment(item.endTime).format("YYYY/MM/DD HH:mm") }}
+                  {{ moment(item.startTime).format("YYYY-MM-DD HH:mm") }}
+                  ~
+                  {{ moment(item.endTime).format("YYYY-MM-DD HH:mm") }}
                 </div>
               </div>
             </a-col>
@@ -261,12 +261,12 @@ const statusTextMap: Record<string, string> = {
 };
 
 /**
- * 竞赛状态标签颜色：待开始橙、进行中绿、已结束灰
+ * 竞赛状态标签颜色：待开始黄、进行中绿、已结束红
  */
 const statusTagColorMap: Record<string, string> = {
-  NOT_START: "orange",
+  NOT_START: "yellow",
   RUNNING: "green",
-  END: "gray",
+  END: "red",
 };
 
 /**

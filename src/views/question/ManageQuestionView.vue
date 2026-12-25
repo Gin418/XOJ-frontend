@@ -45,7 +45,7 @@
           </template>
           <template #createTime="{ record }">
             <span>{{
-              moment(record.createTime).format("YYYY/MM/DD HH:mm:ss")
+              moment(record.createTime).format("YYYY-MM-DD HH:mm:ss")
             }}</span>
           </template>
           <template #judgeConfig="{ record }">

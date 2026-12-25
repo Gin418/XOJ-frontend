@@ -66,7 +66,7 @@
           :class="`chat-${item.role}`"
         >
           <div class="chat-bubble">
-            <!-- 同一问题此前的回复：默认折叠，点击展开查看 -->
+            <!-- 同一问题此前的回复：折叠的气泡都放进顶部折叠区，点击展开查看 -->
             <div
               v-if="
                 item.role === 'assistant' && (item.history?.length ?? 0) > 0
@@ -144,11 +144,11 @@ interface ChatItem {
   content: string;
   /** 是否正在流式接收中 */
   streaming?: boolean;
-  /** 打字机缓冲：当前（最后一条）SSE 消息内容，流结束后逐段展示 */
+  /** 打字机缓冲：段落内容边收边打 */
   pending?: string;
-  /** 同一问题此前收到的回复内容（除最后一条外，默认折叠展示） */
+  /** 同一问题此前收到的回复段落（折叠在顶部折叠区） */
   history?: string[];
-  /** 此前回复列表是否展开 */
+  /** 折叠区是否展开 */
   historyExpanded?: boolean;
 }
 
@@ -226,6 +226,10 @@ let typeTimer: number | null = null;
 let streamEnded = false;
 // 当前正在接收回复的窗口 id：删除该窗口时中止请求
 let streamingSessionId = "";
+// 当前接收中的段落气泡：收到 [SEGMENT_END] 时归档进折叠区并换新气泡
+let curItem: ChatItem | null = null;
+// 打字机当前输出的段落气泡
+let typeItem: ChatItem | null = null;
 
 const store = useStore();
 
@@ -514,6 +518,8 @@ const removeSession = (session: ChatSession) => {
     stopTypewriter();
     streaming.value = false;
     streamingSessionId = "";
+    curItem = null;
+    typeItem = null;
   }
   const index = sessions.value.findIndex((s) => s.id === session.id);
   if (index === -1) {
@@ -555,8 +561,9 @@ const switchSession = (session: ChatSession) => {
  * 从后端加载会话历史消息（GET /ai/oj_assistant/history?chatId=xxx），
  * 返回 List<Map<String,String>>，每条含角色（role/type）与内容
  * （content/message/text/question）字段。
- * 后端存有同一问题的全部回复：连续的 assistant 消息合并为一条，
- * 最后一段正常展示、其余归档进折叠区；加载期间本地新发的消息排后
+ * 后端存有同一问题的全部回复：assistant 内容按 [SEGMENT_END] 拆分为独立段落，
+ * 连续的 assistant 消息合并为一条，最后一段正常展示、其余放进顶部折叠区；
+ * 加载期间本地新发的消息排后
  */
 const loadHistory = async (session: ChatSession) => {
   if (session.loaded) {
@@ -596,13 +603,21 @@ const loadHistory = async (session: ChatSession) => {
       if (!content) {
         continue;
       }
-      items.push({
-        role: role.startsWith("user") ? "user" : "assistant",
-        content,
-      });
+      if (role.startsWith("user")) {
+        items.push({ role: "user", content });
+        continue;
+      }
+      // assistant 内容中的 [SEGMENT_END] 标记按段拆分，每段独立气泡
+      const segments = content
+        .split("[SEGMENT_END]")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const segment of segments) {
+        items.push({ role: "assistant", content: segment });
+      }
     }
     // 同一问题的多段回复（连续 assistant 消息）合并为一条：
-    // 最后一段正常展示，其余归档到折叠区
+    // 最后一段正常展示，其余归档进折叠区
     const merged: ChatItem[] = [];
     for (const item of items) {
       const last = merged[merged.length - 1];
@@ -632,23 +647,29 @@ const stopTypewriter = () => {
 };
 
 /**
- * 启动打字机：流结束后把 pending（最后一条 SSE 消息）逐段挪进展示内容。
- * 缓冲越大步长越大（每 tick 2~8 字）；缓冲打完时回调 onDone 收尾
+ * 启动打字机：接收过程中边收边打（每 tick 2~8 字，缓冲越大步长越大）；
+ * 当前气泡缓冲打完且流已结束时回调 onDone 收尾
  */
 const startTypewriter = (item: ChatItem, onDone: () => void) => {
   stopTypewriter();
+  typeItem = item;
   typeTimer = window.setInterval(() => {
-    if (!streamEnded) {
-      // 流未结束前不输出：此时 pending 可能还会被后续消息覆盖，等最终内容确定再打
+    const target = typeItem;
+    if (!target) {
+      stopTypewriter();
+      onDone();
       return;
     }
-    const pending = item.pending ?? "";
+    const pending = target.pending ?? "";
     if (pending) {
       const step = Math.min(8, Math.max(2, Math.ceil(pending.length / 30)));
-      item.content += pending.slice(0, step);
-      item.pending = pending.slice(step);
+      target.content += pending.slice(0, step);
+      target.pending = pending.slice(step);
       scrollToBottom();
-    } else {
+      return;
+    }
+    // 当前气泡缓冲打完：流已结束则收尾，否则等待后续帧
+    if (streamEnded) {
       stopTypewriter();
       onDone();
     }
@@ -657,12 +678,14 @@ const startTypewriter = (item: ChatItem, onDone: () => void) => {
 
 /**
  * 处理一帧 SSE 数据（帧间以空行分隔）：
- * 同一问题后端会推送多条消息，除最后一条外归档进折叠区展示；
+ * 同一问题后端会推送多段文本：普通帧持续追加到当前段落气泡，
+ * 收到 [SEGMENT_END] 标记帧时把旧气泡归档进折叠区并创建新气泡继续接收；
+ * 收到 [DONE] 标记帧表示后端已结束 SSE 流，最后一个气泡保持展开；
  * 支持 data: 纯文本块与 JSON（content/text/data/message 字段取文本）；
  * 若服务端下发 chatId（event: chatId 或 data JSON 内 chatId 字段）则更新会话并持久化。
- * 内容写入 pending 缓冲，流结束后由打字机逐段展示
+ * 内容写入当前气泡 pending 缓冲，由打字机边收边打
  */
-const handleFrame = (frame: string, item: ChatItem, session: ChatSession) => {
+const handleFrame = (frame: string, session: ChatSession) => {
   let eventName = "";
   let data = "";
   let hasLine = false;
@@ -697,8 +720,28 @@ const handleFrame = (frame: string, item: ChatItem, session: ChatSession) => {
     saveState();
     return;
   }
+  // 流结束标记帧：后端已关闭 SSE 流，最后一个气泡保持展开不折叠
+  if (data.trim() === "[DONE]") {
+    streamEnded = true;
+    return;
+  }
+  // 段结束标记帧：旧气泡归档进折叠区，创建新气泡继续接收
+  if (data.trim() === "[SEGMENT_END]") {
+    newSegmentBubble(session);
+    return;
+  }
   try {
     const obj = JSON.parse(data);
+    if (typeof obj === "string") {
+      // JSON 字符串帧（如 "[SEGMENT_END]"、"[DONE]"）：按内容处理
+      const value = obj.trim();
+      if (value === "[SEGMENT_END]") {
+        newSegmentBubble(session);
+        return;
+      }
+      appendSegmentText(obj);
+      return;
+    }
     if (obj && typeof obj === "object") {
       if (obj.chatId) {
         session.chatId = String(obj.chatId);
@@ -706,8 +749,7 @@ const handleFrame = (frame: string, item: ChatItem, session: ChatSession) => {
       }
       const text = obj.content ?? obj.text ?? obj.data ?? obj.message;
       if (typeof text === "string" && text) {
-        archivePending(item);
-        item.pending = text;
+        appendSegmentText(text);
         return;
       }
       return;
@@ -715,23 +757,52 @@ const handleFrame = (frame: string, item: ChatItem, session: ChatSession) => {
   } catch {
     // 非 JSON：按纯文本处理
   }
-  archivePending(item);
-  item.pending = data;
+  appendSegmentText(data);
 };
 
 /**
- * 归档上一条消息：pending 已有内容时存入 history，
- * 同一问题的多条回复除最后一条外全部折叠展示
+ * 文本追加到当前段落气泡缓冲（打字机从这里边收边打）
  */
-const archivePending = (item: ChatItem) => {
-  const prev = item.pending ?? "";
-  if (prev) {
-    item.history = [...(item.history ?? []), prev];
+const appendSegmentText = (text: string) => {
+  if (curItem) {
+    curItem.pending = (curItem.pending ?? "") + text;
   }
 };
 
 /**
- * 切换此前回复列表的展开/折叠
+ * 段结束：把当前气泡的完整内容（已展示 + 未打完缓冲）归档进折叠区，
+ * 移除旧气泡并创建新气泡继续接收，新气泡继承全部折叠段落、从空内容重新开始
+ */
+const newSegmentBubble = (session: ChatSession) => {
+  if (!curItem) {
+    return;
+  }
+  // 已展示内容 + 未打完缓冲合并为完整段落，追加到折叠区末尾
+  const archived = (curItem.content ?? "") + (curItem.pending ?? "");
+  const index = session.messages.indexOf(curItem);
+  if (index !== -1) {
+    session.messages.splice(index, 1);
+  }
+  const newItem: ChatItem = {
+    role: "assistant",
+    content: "",
+    streaming: true,
+  };
+  // 折叠区继承：旧气泡已有的折叠段落 + 本次归档的段落
+  const history = [...(curItem.history ?? [])];
+  if (archived) {
+    history.push(archived);
+  }
+  if (history.length) {
+    newItem.history = history;
+  }
+  session.messages.push(newItem);
+  curItem = newItem;
+  typeItem = newItem;
+};
+
+/**
+ * 切换折叠区（思考（N））的展开/折叠
  */
 const toggleHistory = (item: ChatItem) => {
   item.historyExpanded = !item.historyExpanded;
@@ -783,18 +854,30 @@ const send = async () => {
     streaming: true,
   };
   session.messages.push(item);
+  curItem = item;
   streaming.value = true;
   streamingSessionId = session.id;
-  // 复位流结束标记：流结束后打字机把最后一条消息逐段输出
+  // 复位流结束标记：流结束后打字机把剩余缓冲打完再收尾
   streamEnded = false;
   startTypewriter(item, () => {
-    if (!item.content) {
-      item.content = "[无回复内容]";
+    // 收尾：当前段落气泡切换为 Markdown 渲染（最后一个气泡保持展开）
+    const seg = curItem;
+    if (seg) {
+      if (!seg.content && (seg.history?.length ?? 0) > 0) {
+        // 最后一段以 [SEGMENT_END] 结尾导致气泡为空：
+        // 把折叠区最后一条取出作为主内容展示
+        seg.content = seg.history?.pop() ?? "";
+      }
+      if (!seg.content) {
+        seg.content = "[无回复内容]";
+      }
+      seg.streaming = false;
     }
-    item.streaming = false;
     streaming.value = false;
     streamingSessionId = "";
     controller = null;
+    curItem = null;
+    typeItem = null;
     scrollToBottom();
   });
   scrollToBottom();
@@ -832,24 +915,34 @@ const send = async () => {
       while (boundary !== -1) {
         const frame = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
-        handleFrame(frame, item, session);
+        handleFrame(frame, session);
         scrollToBottom();
+        if (streamEnded) {
+          // [DONE] 已收到：后端将关闭 SSE 流，提前退出读取
+          break;
+        }
         boundary = buffer.indexOf("\n\n");
       }
+      if (streamEnded) {
+        break;
+      }
     }
-    if (buffer.trim()) {
-      handleFrame(buffer, item, session);
+    if (buffer.trim() && !streamEnded) {
+      handleFrame(buffer, session);
       scrollToBottom();
     }
   } catch (error) {
     if ((error as Error | undefined)?.name !== "AbortError") {
       message.error("AI 助手请求失败，请稍后重试");
-      // 失败提示追加到缓冲，由打字机输出，保证气泡有内容可展示
-      item.pending =
-        (item.pending ?? "") +
-        (item.content || item.pending
-          ? "\n\n[回复中断]"
-          : "[回复失败，请稍后重试]");
+      // 失败提示追加到当前段落缓冲，由打字机输出，保证气泡有内容可展示
+      const cur = curItem;
+      if (cur) {
+        cur.pending =
+          (cur.pending ?? "") +
+          (cur.content || cur.pending
+            ? "\n\n[回复中断]"
+            : "[回复失败，请稍后重试]");
+      }
     }
   } finally {
     // 流结束：缓冲不直接吐出，由打字机继续逐段输出，
@@ -1126,7 +1219,7 @@ onUnmounted(() => {
   white-space: pre-wrap;
 }
 
-/* 同一问题此前的回复：默认折叠 */
+/* 同一问题此前的回复：折叠的气泡都放进顶部折叠区，默认收起 */
 .chat-history {
   margin-bottom: 8px;
   padding-bottom: 8px;

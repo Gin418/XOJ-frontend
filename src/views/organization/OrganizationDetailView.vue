@@ -139,7 +139,7 @@
                 </a-tag>
               </div>
               <div class="apply-time">
-                {{ moment(apply.createTime).format("YYYY/MM/DD HH:mm") }}
+                {{ moment(apply.createTime).format("YYYY-MM-DD HH:mm") }}
               </div>
               <div v-if="apply.status === 'pending'" class="apply-actions">
                 <a-button
@@ -206,7 +206,7 @@
             </div>
             <div class="member-time">
               加入于
-              {{ moment(member.joinTime).format("YYYY/MM/DD HH:mm") }}
+              {{ moment(member.joinTime).format("YYYY-MM-DD HH:mm") }}
             </div>
           </div>
         </div>
@@ -225,6 +225,88 @@
         </a-pagination>
       </div>
     </a-card>
+    <!-- 竞赛列表：导航切到「竞赛」时显示搜索栏与表格 -->
+    <div v-else-if="activeTab === 'contest'">
+      <!-- 竞赛查询条件：独立于表格卡片，显示在其上方（组件自带下边距） -->
+      <ContestSearchBar @search="onContestSearchChange" />
+      <a-card class="contest-card">
+        <template #extra>
+          <!-- 创建竞赛：仅组织所有者/管理员可见，跳转共享创建页并带组织上下文 -->
+          <a-button v-if="canManage" type="primary" @click="toAddContest">
+            创建竞赛
+          </a-button>
+        </template>
+        <a-table
+          :columns="contestColumns"
+          :data="competitions"
+          :pagination="false"
+          row-key="id"
+          @row-click="onContestRowClick"
+        >
+          <template #name="{ record }">
+            <span class="contest-name-text">
+              {{ record.competitionTitle }}
+            </span>
+            <a-tag
+              v-if="record.ruleType"
+              :color="record.ruleType === 'OI' ? 'purple' : 'arcoblue'"
+              size="small"
+              style="margin-left: 8px"
+            >
+              {{ record.ruleType }}
+            </a-tag>
+          </template>
+          <template #status="{ record }">
+            <a-tag :color="contestStatusColor(record.status)">
+              {{ contestStatusText(record.status) }}
+            </a-tag>
+          </template>
+          <template #time="{ record }">
+            {{ moment(record.startTime).format("YYYY-MM-DD HH:mm") }}
+            ~
+            {{ moment(record.endTime).format("YYYY-MM-DD HH:mm") }}
+          </template>
+          <template #duration="{ record }">
+            {{ getContestDurationText(record) }}
+          </template>
+          <!-- 操作列：列定义受 canManage 控制，非管理人员不渲染该列 -->
+          <template #op="{ record }">
+            <a-space>
+              <a-button
+                type="text"
+                size="small"
+                @click.stop="doUpdateContest(record)"
+              >
+                修改
+              </a-button>
+              <a-button
+                type="text"
+                size="small"
+                status="danger"
+                @click.stop="doDeleteContest(record)"
+              >
+                删除
+              </a-button>
+            </a-space>
+          </template>
+          <template #empty>
+            <a-empty description="暂无竞赛" />
+          </template>
+        </a-table>
+        <!-- 竞赛分页：不足一页时同样展示分页条 -->
+        <div class="pagination-wrapper">
+          <a-pagination
+            :total="contestTotal"
+            :current="contestPage"
+            :page-size="10"
+            show-total
+            @change="onContestPageChange"
+          >
+            <template #total="{ total }">共 {{ total }} 场竞赛</template>
+          </a-pagination>
+        </div>
+      </a-card>
+    </div>
   </div>
 
   <!-- 修改组织信息弹窗 -->
@@ -283,14 +365,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useStore } from "vuex";
 import {
+  ContestControllerService,
   OrganizationControllerService,
   UserControllerService,
 } from "../../../generated";
 import type {
+  Competition,
   OrganizationApplyVO,
   OrganizationMemberVO,
   OrganizationVO,
@@ -300,6 +384,7 @@ import { Modal } from "@arco-design/web-vue";
 import { IconUpload } from "@arco-design/web-vue/es/icon";
 import moment from "moment";
 import OrgOverviewCard from "../../components/OrgOverviewCard.vue";
+import ContestSearchBar from "../../components/ContestSearchBar.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -394,10 +479,13 @@ onMounted(async () => {
   loadOrgInfo();
   await loadMyStatus();
   await loadMyRole();
-  // 按当前页签加载数据：刷新后停留在「成员」页签时加载成员列表，主页不请求
+  // 按当前页签加载数据：刷新后停留在「成员」页签时加载成员列表，
+  // 「竞赛」页签加载竞赛列表，主页不请求
   // 申请列表仅当前组织的所有者/管理员请求，其余用户不请求
   if (activeTab.value === "members") {
     loadMembers();
+  } else if (activeTab.value === "contest") {
+    loadContests();
   } else if (canAudit.value) {
     loadApplies();
   }
@@ -406,24 +494,51 @@ onMounted(async () => {
 /* ---------------- 组织内导航 + 成员列表 ---------------- */
 
 /**
- * 组织内导航页签：主页 / 成员（网格排列，新增页签只需追加配置）
+ * 组织内导航页签：主页 / 成员 / 竞赛；
+ * 竞赛页签仅已加入组织的成员可见（网格排列，新增页签只需追加配置）
  */
-const navTabs = [
-  { key: "home", text: "主页" },
-  { key: "members", text: "成员" },
-];
+const navTabs = computed(() => {
+  const tabs = [
+    { key: "home", text: "主页" },
+    { key: "members", text: "成员" },
+  ];
+  if (joined.value) {
+    tabs.push({ key: "contest", text: "竞赛" });
+  }
+  return tabs;
+});
 
 /**
- * 组织内导航当前页：home 主页 / members 成员；
- * 由路由参数 tab 决定，刷新或前进/后退后仍停留在原页签
+ * 组织内导航当前页：home 主页 / members 成员 / contest 竞赛；
+ * 由路由参数 tab 决定，刷新或前进/后退后仍停留在原页签；
+ * 未加入组织时不识别竞赛页签，回退主页
  */
-const activeTab = computed(() =>
-  route.params.tab === "members" ? "members" : "home"
-);
+const activeTab = computed(() => {
+  if (route.params.tab === "members") {
+    return "members";
+  }
+  if (route.params.tab === "contest" && joined.value) {
+    return "contest";
+  }
+  return "home";
+});
+
+/**
+ * 退出组织后（joined 变 false）不再展示竞赛页签；
+ * 若当前停留在竞赛页签，跳回主页并同步 URL
+ */
+watch(joined, (value) => {
+  if (!value && route.params.tab === "contest") {
+    router.push({
+      name: "组织详情",
+      params: { organizationId: String(orgId) },
+    });
+  }
+});
 
 /**
  * 导航菜单点击：跳转到对应页签路径（数据加载由 tab 变化监听统一处理）；
- * 主页使用基础路径，仅「成员」页带 /members 子路径
+ * 主页使用基础路径，仅「成员」「竞赛」页带子路径
  */
 const onNavClick = (key: string) => {
   if (activeTab.value === key) {
@@ -432,9 +547,9 @@ const onNavClick = (key: string) => {
   router.push({
     name: "组织详情",
     params:
-      key === "members"
-        ? { organizationId: String(orgId), tab: "members" }
-        : { organizationId: String(orgId) },
+      key === "home"
+        ? { organizationId: String(orgId) }
+        : { organizationId: String(orgId), tab: key },
   });
 };
 
@@ -492,6 +607,223 @@ const goUserProfile = (userId?: number) => {
   router.push({
     path: "/user/profile",
     query: { userId: String(userId) },
+  });
+};
+
+/* ---------------- 组织内竞赛列表 ---------------- */
+
+const competitions = ref<Competition[]>([]);
+const contestTotal = ref(0);
+const contestPage = ref(1);
+
+/**
+ * 竞赛搜索条件：竞赛名称关键词 + 状态筛选，变更即回到第一页重新加载
+ * （与竞赛管理页的查询条件保持一致）
+ */
+const contestSearch = reactive({
+  competitionTitle: "",
+  status: "",
+});
+
+/**
+ * 竞赛状态中文映射：NOT_START 待开始、RUNNING 进行中、END 已结束
+ */
+const contestStatusTextMap: Record<string, string> = {
+  NOT_START: "待开始",
+  RUNNING: "进行中",
+  END: "已结束",
+};
+
+/**
+ * 竞赛状态标签颜色：待开始黄、进行中绿、已结束红
+ */
+const contestStatusColorMap: Record<string, string> = {
+  NOT_START: "yellow",
+  RUNNING: "green",
+  END: "red",
+};
+
+/**
+ * 竞赛状态文案（未知状态直接展示原始值）
+ */
+const contestStatusText = (status?: string) =>
+  contestStatusTextMap[status ?? ""] ?? status;
+
+/**
+ * 竞赛状态标签颜色（未知状态回退默认色）
+ */
+const contestStatusColor = (status?: string) =>
+  contestStatusColorMap[status ?? ""];
+
+/**
+ * 加载组织竞赛列表（分页 10 条，按创建时间倒序）；仅在「竞赛」页签展示时调用
+ */
+const loadContests = async () => {
+  const res = await ContestControllerService.listCompetitionByPageUsingPost({
+    current: contestPage.value,
+    pageSize: 10,
+    sortField: "createTime",
+    sortOrder: "descend",
+    organizationId: orgId,
+    competitionTitle: contestSearch.competitionTitle || undefined,
+    status: contestSearch.status || undefined,
+  });
+  if (res.code === 0) {
+    competitions.value = res.data?.records ?? [];
+    contestTotal.value = Number(res.data?.total) || 0;
+  } else {
+    message.error("加载竞赛失败，" + res.message);
+  }
+};
+
+const onContestPageChange = (page: number) => {
+  contestPage.value = page;
+  loadContests();
+};
+
+/**
+ * 竞赛搜索条件变化：回到第一页并重新加载列表
+ */
+watch(
+  () => [contestSearch.competitionTitle, contestSearch.status],
+  () => {
+    contestPage.value = 1;
+    loadContests();
+  }
+);
+
+/**
+ * 搜索栏条件变化（ContestSearchBar 的 search 事件）：
+ * 更新本地搜索条件，由上方 watch 统一回到第一页并重新加载
+ */
+const onContestSearchChange = (value: {
+  competitionTitle: string;
+  status: string;
+}) => {
+  contestSearch.competitionTitle = value.competitionTitle;
+  contestSearch.status = value.status;
+};
+
+/**
+ * 计算竞赛时长文本：最大单位为小时（如 48小时、1小时30分钟）
+ */
+const getContestDurationText = (competition: Competition) => {
+  if (!competition.startTime || !competition.endTime) {
+    return "未知";
+  }
+  const diff = moment(competition.endTime).diff(moment(competition.startTime));
+  if (diff <= 0) {
+    return "0分钟";
+  }
+  const minutes = Math.floor(diff / (1000 * 60));
+  const hours = Math.floor(minutes / 60);
+  const remainMinutes = minutes % 60;
+  const parts: string[] = [];
+  if (hours) {
+    parts.push(`${hours}小时`);
+  }
+  if (remainMinutes || !parts.length) {
+    parts.push(`${remainMinutes}分钟`);
+  }
+  return parts.join("");
+};
+
+/**
+ * 竞赛表格列定义：名称（含赛制标签）/ 状态 / 竞赛时间 / 时长；
+ * 操作列仅组织所有者/管理员可见（非管理人员整列隐藏）
+ */
+const contestColumns = computed(() => {
+  const columns = [
+    { title: "竞赛名称", slotName: "name", minWidth: 180 },
+    {
+      title: "状态",
+      slotName: "status",
+      headerCellClass: "contest-th-center",
+      width: 90,
+    },
+    {
+      title: "竞赛时间",
+      slotName: "time",
+      headerCellClass: "contest-th-center",
+      width: 320,
+      cellClass: "contest-time-cell",
+    },
+    {
+      title: "时长",
+      slotName: "duration",
+      headerCellClass: "contest-th-center",
+      width: 110,
+    },
+  ];
+  if (canManage.value) {
+    columns.push({
+      title: "操作",
+      slotName: "op",
+      headerCellClass: "contest-th-center",
+      width: 140,
+    });
+  }
+  return columns;
+});
+
+/**
+ * 点击竞赛表格行：新开标签页跳转竞赛详情页
+ */
+const onContestRowClick = (record: Competition) => {
+  toContestDetail(record);
+};
+
+/**
+ * 点击竞赛卡片：新开标签页跳转竞赛详情页
+ */
+const toContestDetail = (competition: Competition) => {
+  const url = router.resolve({
+    path: `/view/contest/${competition.id}`,
+  }).href;
+  window.open(url, "_blank");
+};
+
+/**
+ * 创建组织竞赛：跳转共享的创建竞赛页，通过 query 传递组织上下文
+ * （提交时后端校验当前用户为该组织 owner/admin）
+ */
+const toAddContest = () => {
+  router.push({
+    path: "/add/contest",
+    query: { organizationId: String(orgId) },
+  });
+};
+
+/**
+ * 修改竞赛：跳转共享的更新竞赛页（带竞赛 id）
+ */
+const doUpdateContest = (competition: Competition) => {
+  router.push({
+    path: "/update/contest",
+    query: { id: competition.id },
+  });
+};
+
+/**
+ * 删除竞赛：二次确认后调用后端删除接口，成功后刷新列表
+ */
+const doDeleteContest = (competition: Competition) => {
+  Modal.confirm({
+    title: "确认删除竞赛？",
+    content: `删除后「${competition.competitionTitle}」将不可恢复。`,
+    okText: "确认删除",
+    cancelText: "取消",
+    onOk: async () => {
+      const res = await ContestControllerService.deleteCompetitionUsingGet(
+        competition.id
+      );
+      if (res.code === 0) {
+        message.success("删除成功");
+        loadContests();
+      } else {
+        message.error("删除失败，" + res.message);
+      }
+    },
   });
 };
 
@@ -618,13 +950,15 @@ const onApplyPageChange = (page: number) => {
 
 /**
  * 页签路径变化（点击导航或浏览器前进/后退）时加载对应页签数据：
- * 成员页加载成员列表；主页在可审核时刷新申请列表
+ * 成员页加载成员列表，竞赛页加载竞赛列表；主页在可审核时刷新申请列表
  */
 watch(
   () => route.params.tab,
   () => {
     if (activeTab.value === "members") {
       loadMembers();
+    } else if (activeTab.value === "contest") {
+      loadContests();
     } else if (canAudit.value) {
       loadApplies();
     }
@@ -821,7 +1155,8 @@ const doUploadAvatar = async (option: any) => {
 /* 内容区内部卡片的下边距由容器内边距统一控制，避免底部留白翻倍 */
 .org-content .org-description-card,
 .org-content .apply-card,
-.org-content .member-card {
+.org-content .member-card,
+.org-content .contest-card {
   margin-bottom: 0;
 }
 
@@ -912,6 +1247,31 @@ const doUploadAvatar = async (option: any) => {
   margin-top: 4px;
   color: #86909c;
   font-size: 12px;
+}
+
+/* 竞赛表格卡片：白底包裹表格，行可点击跳转竞赛详情（下边距已并入内容区规范组） */
+.contest-card :deep(.arco-table-tr) {
+  cursor: pointer;
+}
+
+/* 竞赛表头：非名称列居中（表头单元格为 flex 容器，需 justify-content 居中） */
+.contest-card :deep(.contest-th-center .arco-table-cell) {
+  justify-content: center;
+  text-align: center;
+}
+
+/* 竞赛名称：加粗，溢出省略 */
+.contest-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #1d2129;
+}
+
+/* 竞赛时间列：允许在空格处换行，窄容器不溢出 */
+.contest-card :deep(.contest-time-cell) {
+  white-space: normal;
 }
 
 /* 申请管理 */

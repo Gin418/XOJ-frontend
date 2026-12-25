@@ -17,7 +17,10 @@
           </template>
         </a-button>
         <span class="contest-name">{{ contestTitle }}</span>
-        <a-tag color="arcoblue" style="margin-left: 8px">
+        <a-tag
+          :color="statusColorMap[contestStatus] ?? 'gray'"
+          style="margin-left: 8px"
+        >
           {{ statusTextMap[contestStatus] ?? contestStatus }}
         </a-tag>
       </div>
@@ -123,13 +126,35 @@ const statusTextMap: Record<string, string> = {
   END: "已结束",
 };
 
+/**
+ * 竞赛状态标签颜色：待开始黄、进行中绿、已结束红
+ */
+const statusColorMap: Record<string, string> = {
+  NOT_START: "yellow",
+  RUNNING: "green",
+  END: "red",
+};
+
 const contestTitle = ref("");
 const contestStatus = ref("");
+// 竞赛所属组织 id：组织竞赛的返回箭头回到组织详情「竞赛」页签
+const contestOrganizationId = ref<number>();
 
 /**
- * 返回竞赛列表页：竞赛详情页与竞赛题目详情页的返回箭头统一回到竞赛列表
+ * 返回竞赛列表页：竞赛详情页与竞赛题目详情页的返回箭头统一回到竞赛列表；
+ * 组织竞赛回到组织详情「竞赛」页签，个人竞赛回到全局竞赛列表
  */
 const goBack = () => {
+  if (contestOrganizationId.value != null) {
+    router.push({
+      name: "组织详情",
+      params: {
+        organizationId: String(contestOrganizationId.value),
+        tab: "contest",
+      },
+    });
+    return;
+  }
   router.push("/manage/contest");
 };
 
@@ -143,9 +168,15 @@ watchEffect(() => {
         if (data) {
           contestTitle.value = data.competitionTitle ?? "";
           contestStatus.value = data.status ?? "";
+          contestOrganizationId.value = data.organizationId;
         }
       });
     }
+  } else {
+    // 离开竞赛场景时清空组织上下文，避免下一次进入个人竞赛时残留旧值
+    contestTitle.value = "";
+    contestStatus.value = "";
+    contestOrganizationId.value = undefined;
   }
 });
 

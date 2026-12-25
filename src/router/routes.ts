@@ -175,8 +175,8 @@ export const routes: Array<RouteRecordRaw> = [
     },
   },
   {
-    // 组织内页签路径：主页使用基础路径，仅「成员」页带 /members
-    path: "/view/organization/:organizationId/:tab(members)?",
+    // 组织内页签路径：主页使用基础路径，仅「成员」「竞赛」页带子路径
+    path: "/view/organization/:organizationId/:tab(members|contest)?",
     name: "组织详情",
     component: OrganizationDetailView,
     meta: {

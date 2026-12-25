@@ -42,10 +42,10 @@
               </div>
               <div class="contest-time">
                 竞赛时间：{{
-                  moment(contest?.startTime).format("YYYY/MM/DD HH:mm")
+                  moment(contest?.startTime).format("YYYY-MM-DD HH:mm")
                 }}
-                -
-                {{ moment(contest?.endTime).format("YYYY/MM/DD HH:mm") }}
+                ~
+                {{ moment(contest?.endTime).format("YYYY-MM-DD HH:mm") }}
                 （时长：{{ getDurationText() }}）
               </div>
             </a-card>
@@ -237,7 +237,7 @@
                 <template #language="{ record }">
                   <span>
                     {{ record.language?.text ?? record.language ?? "" }} /
-                    {{ formatCodeSize(record.code) }}
+                    {{ formatCodeSize(record.codeSize) }}
                   </span>
                 </template>
                 <template #judgeInfo="{ record }">
@@ -923,12 +923,12 @@ const onSubmitPageSizeChange = (pageSize: number) => {
 };
 
 /**
- * 格式化代码大小：不足 1KB 时显示 B，否则显示 KB，0 时显示 0 B
+ * 格式化代码大小：读取后端返回的 codeSize（字节数），未下发时显示 "-"
  */
-const formatCodeSize = (code: string | undefined) => {
-  const bytes = code?.length ?? 0;
+const formatCodeSize = (codeSize?: number) => {
+  const bytes = codeSize ?? 0;
   if (bytes <= 0) {
-    return "0 B";
+    return "-";
   }
   if (bytes < 1024) {
     return `${bytes} B`;

@@ -12,12 +12,12 @@ import type { BaseResponse_List_SimpleQuestionVO_ } from "../models/BaseResponse
 import type { BaseResponse_long_ } from "../models/BaseResponse_long_";
 import type { BaseResponse_Page_Competition_ } from "../models/BaseResponse_Page_Competition_";
 import type { BaseResponse_Page_CompetitionRankItemVO_ } from "../models/BaseResponse_Page_CompetitionRankItemVO_";
+import type { BaseResponse_List_CompetitionParticipatedVO_ } from "../models/BaseResponse_List_CompetitionParticipatedVO_";
 import type { BaseResponse_Page_QuestionSubmitVO_ } from "../models/BaseResponse_Page_QuestionSubmitVO_";
 import type { BaseResponse_QuestionSubmitVO_ } from "../models/BaseResponse_QuestionSubmitVO_";
 import type { ContestAddRequest } from "../models/ContestAddRequest";
 import type { CompetitionQueryRequest } from "../models/CompetitionQueryRequest";
 import type { CompetitionSwitchUpdateRequest } from "../models/CompetitionSwitchUpdateRequest";
-import type { DeleteRequest } from "../models/DeleteRequest";
 
 import type { CancelablePromise } from "../core/CancelablePromise";
 import { OpenAPI } from "../core/OpenAPI";
@@ -100,6 +100,34 @@ export class ContestControllerService {
       query: {
         current: current,
         pageSize: pageSize,
+      },
+      errors: {
+        401: `Unauthorized`,
+        403: `Forbidden`,
+        404: `Not Found`,
+      },
+    });
+  }
+
+  /**
+   * listParticipatedCompetitions：查询用户参加的竞赛列表（按参加时间倒序，可选附带正式榜单排名）
+   * @param userId 用户 id
+   * @param limit 返回条数上限（不传默认 10）
+   * @param withRank 是否附带用户在正式榜单中的排名（默认 false）
+   * @returns BaseResponse_List_CompetitionParticipatedVO_ OK
+   * @throws ApiError
+   */
+  public static listParticipatedCompetitionsUsingGet(
+    userId: string | number,
+    limit?: number,
+    withRank?: boolean
+  ): CancelablePromise<BaseResponse_List_CompetitionParticipatedVO_ | any> {
+    return __request(OpenAPI, {
+      method: "GET",
+      url: `/api/competition/participated/${userId}`,
+      query: {
+        limit: limit,
+        withRank: withRank,
       },
       errors: {
         401: `Unauthorized`,
@@ -409,19 +437,17 @@ export class ContestControllerService {
   }
 
   /**
-   * deleteCompetition
-   * @param deleteRequest deleteRequest
-   * @returns BaseResponse_long_ OK
-   * @returns any Created
+   * deleteCompetition：删除竞赛（路径参数 id）
+   * @param id 竞赛 id
+   * @returns BaseResponse_boolean_ OK
    * @throws ApiError
    */
-  public static deleteCompetitionUsingPost(
-    deleteRequest: DeleteRequest
-  ): CancelablePromise<BaseResponse_long_ | any> {
+  public static deleteCompetitionUsingGet(
+    id: number
+  ): CancelablePromise<BaseResponse_boolean_ | any> {
     return __request(OpenAPI, {
-      method: "POST",
-      url: "/api/competition/delete",
-      body: deleteRequest,
+      method: "GET",
+      url: `/api/competition/delete/${id}`,
       errors: {
         401: `Unauthorized`,
         403: `Forbidden`,
